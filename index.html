@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Shape Placement on 5-Line Staff</title>
+  <style>
+    :root{--w:640px;--h:360px}
+    body{font-family:Arial,Helvetica,sans-serif;background:#f8f9fb;color:#222;display:flex;flex-direction:column;align-items:center;padding:18px}
+    h1{margin:6px 0 2px;font-size:20px}
+    #question{margin:6px 0 14px;font-weight:600}
+
+    /* Palette */
+    .palette{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin-bottom:14px}
+    .shape{font-size:34px;padding:6px 8px;border-radius:6px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08);cursor:grab;border:1px solid transparent}
+    .shape[aria-selected="true"]{outline:3px solid #7fb3ff}
+
+    /* Staff container uses a 9-row grid (L5,S4,L4,S3,L3,S2,L2,S1,L1) */
+    .staff{width:var(--w);height:var(--h);display:grid;grid-template-rows:repeat(9,1fr);gap:0;background:linear-gradient(#fff,#fff);border-radius:6px;padding:6px;box-shadow:0 6px 18px rgba(10,20,40,.06);position:relative}
+
+    .dropzone{position:relative;display:flex;align-items:center;justify-content:center;border:1px dashed transparent;user-select:none}
+    .dropzone.highlight{border-color:#9be7a6;background:rgba(155,231,166,0.08)}
+    .dropzone.line::before{content:"";position:absolute;left:6%;right:6%;height:3px;background:#111;transform:translateY(-50%);top:50%}
+
+    .placed-shape{font-size:32px;pointer-events:none}
+
+    /* small feedback / controls */
+    #feedback{height:22px;margin:10px 0;color:#222}
+    .controls{display:flex;gap:10px}
+    button{padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;background:#fff;cursor:pointer}
+    button:hover{box-shadow:0 2px 6px rgba(0,0,0,0.06)}
+
+    /* wrong placement highlight */
+    .dropzone.wrong{animation:shake .45s}
+    @keyframes shake{0%{transform:translateX(0)}25%{transform:translateX(-6px)}50%{transform:translateX(6px)}75%{transform:translateX(-4px)}100%{transform:translateX(0)}}
+
+    /* responsive */
+    @media (max-width:700px){:root{--w:92vw;--h:360px}}
+  </style>
+</head>
+<body>
+  <h1>Place the shapes on the staff</h1>
+  <div id="question">Question will appear here</div>
+
+  <div class="palette" id="palette" aria-label="Shape palette">
+    <!-- Palette items (kept as originals; drops create clones) -->
+    <button class="shape" draggable="true" data-shape="Square">⬛</button>
+    <button class="shape" draggable="true" data-shape="Circle">⚪</button>
+    <button class="shape" draggable="true" data-shape="Triangle">🔺</button>
+    <button class="shape" draggable="true" data-shape="Star">⭐</button>
+    <button class="shape" draggable="true" data-shape="Heart">❤️</button>
+    <button class="shape" draggable="true" data-shape="Diamond">♦️</button>
+    <button class="shape" draggable="true" data-shape="Clover">☘️</button>
+    <button class="shape" draggable="true" data-shape="Moon">🌙</button>
+    <button class="shape" draggable="true" data-shape="Sun">☀️</button>
+    <button class="shape" draggable="true" data-shape="Smile">😊</button>
+  </div>
+
+  <div class="staff" id="staff" aria-hidden="false" role="application"></div>
+
+  <div id="feedback"></div>
+
+  <div class="controls">
+    <button id="resetBtn">Reset</button>
+    <button id="shuffleBtn">New Question</button>
+  </div>
+
+  <script>
+    // position order top->bottom: L5 S4 L4 S3 L3 S2 L2 S1 L1
+    const positionsOrder = [
+      {pos:'L5', type:'line'}, {pos:'S4', type:'space'},
+      {pos:'L4', type:'line'}, {pos:'S3', type:'space'},
+      {pos:'L3', type:'line'}, {pos:'S2', type:'space'},
+      {pos:'L2', type:'line'}, {pos:'S1', type:'space'},
+      {pos:'L1', type:'line'}
+    ];
+
+    const shapesList = [
+      {name:'Square', emoji:'⬛'},
+      {name:'Circle', emoji:'⚪'},
+      {name:'Triangle', emoji:'🔺'},
+      {name:'Star', emoji:'⭐'},
+      {name:'Heart', emoji:'❤️'},
+      {name:'Diamond', emoji:'♦️'},
+      {name:'Clover', emoji:'☘️'},
+      {name:'Moon', emoji:'🌙'},
+      {name:'Sun', emoji:'☀️'},
+      {name:'Smile', emoji:'😊'}
+    ];
+
+    const staff = document.getElementById('staff');
+    const palette = document.getElementById('palette');
+    const questionEl = document.getElementById('question');
+    const feedback = document.getElementById('feedback');
+    const resetBtn = document.getElementById('resetBtn');
+    const shuffleBtn = document.getElementById('shuffleBtn');
+
+    // build dropzones dynamically for reliability
+    positionsOrder.forEach(item => {
+      const zone = document.createElement('div');
+      zone.className = 'dropzone ' + (item.type === 'line' ? 'line' : 'space');
+      zone.dataset.pos = item.pos;
+      zone.setAttribute('role','button');
+      zone.setAttribute('aria-label', item.pos);
+      staff.appendChild(zone);
+    });
+
+    // helpers
+    const shapesMap = {};
+    shapesList.forEach(s => shapesMap[s.name] = s.emoji);
+
+    // game state
+    let currentQuestion = null;
+    let selectedShape = null; // for touch/click placement fallback
+
+    function randomFrom(array){ return array[Math.floor(Math.random()*array.length)]; }
+    function newQuestion(){
+      const shape = randomFrom(shapesList).name;
+      const pos = randomFrom(positionsOrder).pos;
+      currentQuestion = {shape, pos};
+      questionEl.textContent = `Put the ${shape} on ${pos}`;
+      feedback.textContent = '';
+      // clear any selected palette
+      document.querySelectorAll('.shape').forEach(s=> s.setAttribute('aria-selected','false'));
+      selectedShape = null;
+    }
+
+    // place a clone of the shape into the zone (centred)
+    function placeShapeOnZone(shapeName, zone){
+      if(!shapeName || !zone) return;
+      // if zone already has a placed shape, replace it
+      const existing = zone.querySelector('.placed-shape');
+      if(existing) existing.remove();
+
+      const el = document.createElement('span');
+      el.className = 'placed-shape';
+      el.textContent = shapesMap[shapeName] || '?';
+      el.dataset.shape = shapeName;
+      zone.appendChild(el);
+
+      // check correctness
+      if(shapeName === currentQuestion.shape && zone.dataset.pos === currentQuestion.pos){
+        feedback.textContent = '✅ Correct!';
+        // small success effect then new question
+        setTimeout(newQuestion,900);
+      } else {
+        feedback.textContent = '❌ Wrong spot — try again.';
+        zone.classList.add('wrong');
+        setTimeout(()=>{ zone.classList.remove('wrong'); el.remove(); },700);
+      }
+    }
+
+    // drag & drop handlers
+    document.querySelectorAll('.shape').forEach(btn => {
+      btn.addEventListener('dragstart', e => {
+        e.dataTransfer.setData('text/plain', btn.dataset.shape);
+        // store emoji too in case
+        e.dataTransfer.setData('text/emoji', btn.textContent);
+      });
+
+      // click/select for touch devices
+      btn.addEventListener('click', e => {
+        // toggle selection
+        const wasSelected = btn.getAttribute('aria-selected') === 'true';
+        document.querySelectorAll('.shape').forEach(s=> s.setAttribute('aria-selected','false'));
+        if(!wasSelected){ btn.setAttribute('aria-selected','true'); selectedShape = btn.dataset.shape; }
+        else { selectedShape = null; }
+      });
+    });
+
+    // attach drop listeners to zones
+    document.querySelectorAll('.dropzone').forEach(zone => {
+      zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('highlight'); });
+      zone.addEventListener('dragleave', () => zone.classList.remove('highlight'));
+      zone.addEventListener('drop', e => {
+        e.preventDefault(); zone.classList.remove('highlight');
+        const shapeName = e.dataTransfer.getData('text/plain');
+        placeShapeOnZone(shapeName, zone);
+      });
+
+      // click to place for touch devices
+      zone.addEventListener('click', () => {
+        if(selectedShape) placeShapeOnZone(selectedShape, zone);
+      });
+    });
+
+    // controls
+    resetBtn.addEventListener('click', () => {
+      document.querySelectorAll('.placed-shape').forEach(el=>el.remove());
+      feedback.textContent = '';
+    });
+    shuffleBtn.addEventListener('click', ()=> newQuestion());
+
+    // init
+    newQuestion();
+  </script>
+</body>
+</html>
